@@ -1,0 +1,62 @@
+# ====================================================================
+# Cargo.toml — Configuração de build do ISPFocus TCP/IP Analyzer
+#
+# Projeto: Ferramenta de diagnóstico de rede que analisa a qualidade
+# da conexão TCP/IP de cada visitante em tempo real, usando métricas
+# do kernel Linux (getsockopt TCP_INFO).
+# ====================================================================
+
+[package]
+name = "tcp-analyzer"
+version = "2.3.0"
+edition = "2021"
+
+[[bin]]
+name = "tcp-analyzer"
+path = "src/main.rs"
+
+[dependencies]
+# ── Runtime assíncrono ─────────────────────────────────────────────
+# Tokio com todas as features: runtime multi-threaded, I/O, timers, sync
+tokio        = { version = "1",    features = ["full"] }
+
+# ── TLS (Transport Layer Security) ─────────────────────────────────
+# tokio-rustls: integração assíncrona do rustls com tokio (TLS acceptor/connector)
+tokio-rustls = "0.26"
+# rustls: implementação TLS em Rust puro, usando ring como backend criptográfico
+rustls       = { version = "0.23", features = ["ring"] }
+# rustls-pki-types: tipos compartilhados e parser de certificados/chaves PEM (PemObject desde v1.9)
+rustls-pki-types = { version = "1.9", features = ["std"] }
+
+# ── Serialização ───────────────────────────────────────────────────
+# serde + serde_json: serialização das métricas para JSON em /api/analyze
+serde        = { version = "1", features = ["derive"] }
+serde_json   = "1"
+
+# ── Interação com o kernel Linux ───────────────────────────────────
+# libc: bindings FFI para getsockopt(TCP_INFO), IPPROTO_TCP, etc.
+libc         = "0.2"
+# socket2: controle fino de sockets (SO_REUSEADDR, IPV6_V6ONLY, bind explícito)
+socket2      = { version = "0.5", features = ["all"] }
+
+# ── Tratamento de erros ────────────────────────────────────────────
+anyhow       = "1"
+
+# ── Logging estruturado ───────────────────────────────────────────
+# tracing: instrumentação de logs (nível via RUST_LOG)
+tracing      = "0.1"
+# tracing-subscriber: formatação dos logs no terminal com filtro por nível
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# ── Utilitários ────────────────────────────────────────────────────
+# rcgen: geração de certificados X.509 auto-assinados quando não há cert no disco
+rcgen        = "0.13"
+
+# ── Perfil de release ──────────────────────────────────────────────
+# Otimizado para produção: binário pequeno, LTO, single codegen unit
+[profile.release]
+opt-level = 3         # otimização máxima
+lto = true            # Link-Time Optimization (reduz tamanho, melhora performance)
+codegen-units = 1     # melhor otimização (mais lento para compilar)
+strip = true          # remove símbolos de debug do binário final
+panic = "abort"       # não inclui código de unwind (reduz tamanho ~10%)

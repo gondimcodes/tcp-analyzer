@@ -1,0 +1,11 @@
+/target
+**/*.rs.bk
+*.orig
+.env
+certs/
+reports/
+*.db
+*.sqlite
+*.log
+.DS_Store
+Thumbs.db
