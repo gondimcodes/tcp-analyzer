@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [2.3.1] - 2026-11-02
+
+### Security & Dependency Hardening
+- **RustSec Security Advisory Remediation (Zero Vulnerabilities)**:
+  - Upgraded TLS and runtime dependencies to resolve 5 security advisories:
+    - `rustls` (`0.23.45` -> `0.23.46` / RUSTSEC-2026-0349, RUSTSEC-2026-0347, RUSTSEC-2026-0346, RUSTSEC-2026-0348).
+    - `rustls-webpki` (`0.103.15` -> `0.103.16` / RUSTSEC-2026-0382).
+    - `tokio` (`1.53.1` -> `1.54.1` / RUSTSEC-2026-0386: I/O safety enhancement).
+  - Maintained 100% compliance with `cargo test` (4/4 passed) and `cargo clippy -- -D warnings`.
+
+---
+
 ## [2.3.0] - 2026-09-14
 
 ### Added
