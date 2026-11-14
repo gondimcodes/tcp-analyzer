@@ -103,51 +103,6 @@ pub fn measure_passive(
     let raw_rcv_mss = info.map(|i| i.tcpi_rcv_mss).unwrap_or(0);
     let raw_adv_mss = info.map(|i| i.tcpi_advmss).unwrap_or(0);
 
-    // ── ESTABILIZAÇÃO DO MSS ──────────────────────────────────────────────────
-    // Para evitar flutuação do MSS devido ao PMTUD (Path MTU Discovery) após o início do tráfego,
-    // usamos o maior valor entre tcpi_snd_mss (envio dinâmico) e tcpi_rcv_mss (anúncio estável do cliente).
-    // O snd_mss pode ser reduzido pelo kernel se pacotes forem perdidos com DF flag,
-    // mas o rcv_mss reflete o handshake original. Usamos o maior para reportar o MSS verdadeiro.
-    // Fallback: se nenhum dado disponível, assume o cenário mais comum (timestamps ON).
-    let tcp_mss = if raw_snd_mss > 0 {
-        if raw_rcv_mss > raw_snd_mss {
-            raw_rcv_mss
-        } else {
-            raw_snd_mss
-        }
-    } else {
-        if is_socket_ipv6 {
-            1428
-        } else {
-            1448
-        }
-    };
-
-    let tcp_mss_grade = if is_ipv6 {
-        classify_mss_v6(tcp_mss)
-    } else {
-        classify_mss_v4(tcp_mss)
-    };
-
-    // ── ESTIMATIVA DE MTU DO CAMINHO ──────────────────────────────────────────
-    // Primeiro método (preferido): advmss + overhead — advmss é o MSS base anunciado pelo servidor,
-    // sem desconto de timestamps, então advmss + overhead = MTU da interface do servidor.
-    // Segundo método (fallback): tcp_mss + overhead + 12 (se timestamps ativos) — reconstituição.
-    let mtu_path = if raw_adv_mss > 0 {
-        raw_adv_mss + overhead
-    } else {
-        tcp_mss
-            + overhead
-            + if info.map(|i| (i.tcpi_options & 0x01) != 0).unwrap_or(false) {
-                12
-            } else {
-                0
-            }
-    };
-
-    let mtu_expected = 1500u32; // MTU padrão Ethernet
-    let mtu_gap = mtu_path as i32 - mtu_expected as i32; // negativo = MTU reduzido (PPPoE, VPN, etc.)
-
     // ── PATH MTU via PMTUD ────────────────────────────────────────────────────
     // Tenta ler o Path MTU descoberto pelo kernel via PMTUD.
     // Para IPv6, tenta primeiro IPV6_MTU e faz fallback para IP_MTU.
@@ -167,6 +122,38 @@ pub fn measure_passive(
     let opt_sack = (opts & 0x02) != 0; // Bit 1: SACK (RFC 2018)
     let opt_wscale = (opts & 0x04) != 0; // Bit 2: Window Scaling (RFC 1323)
     let opt_ecn = (opts & 0x08) != 0; // Bit 3: ECN (RFC 3168)
+
+    // ── TCP MSS — MÉTRICA MESTRA ─────────────────────────────────────────────
+    // tcpi_snd_mss é o MSS efetivo real com o qual o servidor envia segmentos ao cliente.
+    // Ele reflete a negociação de handshake e restrições reais de MTU/PMTUD do caminho.
+    let tcp_mss = raw_snd_mss;
+
+    let tcp_mss_grade = if is_ipv6 {
+        classify_mss_v6(tcp_mss)
+    } else {
+        classify_mss_v4(tcp_mss)
+    };
+
+    // ── ESTIMATIVA DE MTU DO CAMINHO ──────────────────────────────────────────
+    // Se o kernel descobriu o Path MTU via PMTUD, usamos esse valor direto.
+    // Caso contrário, reconstituímos o MTU do caminho a partir do MSS real negociado (tcp_mss):
+    // MTU = snd_mss + overhead (40 para v4, 60 para v6) + (12 se timestamps ativos).
+    let inferred_mtu = if tcp_mss > 0 {
+        tcp_mss + overhead + if opt_timestamps { 12 } else { 0 }
+    } else {
+        1500
+    };
+    let mtu_path = path_mtu_pmtud.unwrap_or(inferred_mtu);
+
+    // MTU da interface do servidor: advmss + overhead (reflete a interface local do host)
+    let mtu_server = if raw_adv_mss > 0 {
+        raw_adv_mss + overhead
+    } else {
+        1500
+    };
+
+    let mtu_expected = 1500u32; // MTU padrão Ethernet
+    let mtu_gap = mtu_path as i32 - mtu_expected as i32; // negativo = redução real no caminho (PPPoE, VPN, etc.)
 
     // ── WINDOW SCALING ───────────────────────────────────────────────────────
     // O byte tcpi_snd_wscale_rcv_wscale empacota dois nibbles (4 bits cada):
@@ -220,6 +207,7 @@ pub fn measure_passive(
         raw_rcv_mss,
         raw_adv_mss,
         mtu_path,
+        mtu_server,
         mtu_expected,
         mtu_gap,
         path_mtu_pmtud,
@@ -343,6 +331,7 @@ pub fn generate_findings(p: &PassiveMeasurement) -> (Vec<Finding>, u8) {
             penalty += 15;
             Severity::Warning
         }
+        "Indeterminado" => Severity::Info,
         _ => {
             penalty += 30;
             Severity::Critical
@@ -361,14 +350,15 @@ pub fn generate_findings(p: &PassiveMeasurement) -> (Vec<Finding>, u8) {
 
     let mss_desc_pt = format!(
         "{}\n\nTCP MSS (tcpi_snd_mss): {} bytes  \u{2190} MSS real usado nos segmentos\n\
-          tcpi_rcv_mss:           {} bytes  \u{2190} MSS para receber do cliente\n\
-          tcpi_advmss:            {} bytes  \u{2190} MSS anunciado pelo servidor\n\
+          tcpi_rcv_mss:           {} bytes  \u{2190} estimativa de recepcao do kernel\n\
+          tcpi_advmss:            {} bytes  \u{2190} MSS anunciado pelo servidor (MTU local: {} bytes)\n\
           MTU estimado do caminho: {} bytes\n\
           Reducao vs. Ethernet puro: {} bytes{}",
         g.description,
         p.raw_snd_mss,
         p.raw_rcv_mss,
         p.raw_adv_mss,
+        p.mtu_server,
         p.mtu_path,
         reduction,
         if !cause_pt.is_empty() {
@@ -380,14 +370,15 @@ pub fn generate_findings(p: &PassiveMeasurement) -> (Vec<Finding>, u8) {
 
     let mss_desc_en = format!(
         "{}\n\nTCP MSS (tcpi_snd_mss): {} bytes  \u{2190} actual MSS used in segments\n\
-          tcpi_rcv_mss:           {} bytes  \u{2190} MSS for receiving from client\n\
-          tcpi_advmss:            {} bytes  \u{2190} MSS announced by server\n\
+          tcpi_rcv_mss:           {} bytes  \u{2190} kernel receiver estimate\n\
+          tcpi_advmss:            {} bytes  \u{2190} server announced MSS (local MTU: {} bytes)\n\
           Estimated path MTU: {} bytes\n\
           Reduction vs. pure Ethernet: {} bytes{}",
         g.description,
         p.raw_snd_mss,
         p.raw_rcv_mss,
         p.raw_adv_mss,
+        p.mtu_server,
         p.mtu_path,
         reduction,
         if !cause_en.is_empty() {
@@ -912,8 +903,8 @@ pub fn generate_findings(p: &PassiveMeasurement) -> (Vec<Finding>, u8) {
                 findings.push(finding! {
                     severity: Severity::Warning,
                     category: "IPv6",
-                    title_pt: format!("Conexao via mecanismo de transicao: {}", t),
-                    title_en: format!("Connection via transition mechanism: {}", t),
+                    title_pt: format!("Conexao via mecanismo de transicao legado: {}", t),
+                    title_en: format!("Connection via legacy transition mechanism: {}", t),
                     desc_pt: "Tunelamento IPv6-sobre-IPv4 com overhead e latencia maiores.\nUse IPv6 nativo do ISP para melhor performance.".to_string(),
                     desc_en: "IPv6-over-IPv4 tunneling with additional overhead and higher latency.\nUse native IPv6 from your ISP for better performance.".to_string(),
                     fix_linux:      Some("ip -6 addr show\n# Solicitar IPv6 nativo do provedor".to_string()),
@@ -924,6 +915,54 @@ pub fn generate_findings(p: &PassiveMeasurement) -> (Vec<Finding>, u8) {
                     fix_macos_en:   Some("networksetup -getinfo en0".to_string()),
                     verify_linux: Some("ip -6 addr show scope global".to_string()),
                     verify_linux_en: Some("ip -6 addr show scope global".to_string()),
+                    verify_windows: Some("netsh interface ipv6 show addresses".to_string()),
+                    verify_windows_en: Some("netsh interface ipv6 show addresses".to_string()),
+                    verify_macos: Some("ifconfig | grep inet6".to_string()),
+                    verify_macos_en: Some("ifconfig | grep inet6".to_string()),
+                });
+            } else if t.contains("NAT64") {
+                findings.push(finding! {
+                    severity: Severity::Ok,
+                    category: "IPv6",
+                    title_pt: "Conexao IPv6 com Traducao NAT64 (RFC 6052)".to_string(),
+                    title_en: "IPv6 Connection with NAT64 Translation (RFC 6052)".to_string(),
+                    desc_pt: "Prefixo 64:ff9b::/96 detectado. Padrao comum em redes moveis 464XLAT/DNS64 sem tunelamento legado.".to_string(),
+                    desc_en: "Prefix 64:ff9b::/96 detected. Standard in mobile 464XLAT/DNS64 networks without legacy tunneling.".to_string(),
+                    fix_linux: None, fix_linux_en: None, fix_windows: None, fix_windows_en: None, fix_macos: None, fix_macos_en: None,
+                    verify_linux: Some("ip -6 addr show".to_string()),
+                    verify_linux_en: Some("ip -6 addr show".to_string()),
+                    verify_windows: Some("netsh interface ipv6 show addresses".to_string()),
+                    verify_windows_en: Some("netsh interface ipv6 show addresses".to_string()),
+                    verify_macos: Some("ifconfig | grep inet6".to_string()),
+                    verify_macos_en: Some("ifconfig | grep inet6".to_string()),
+                });
+            } else if t.contains("Unique Local") {
+                findings.push(finding! {
+                    severity: Severity::Info,
+                    category: "IPv6",
+                    title_pt: "Endereco IPv6 Local Unico (ULA - fc00::/7)".to_string(),
+                    title_en: "Unique Local IPv6 Address (ULA - fc00::/7)".to_string(),
+                    desc_pt: "Endereco privado de escopo local (equivalente ao RFC 1918 no IPv4).".to_string(),
+                    desc_en: "Private address with local scope (equivalent to RFC 1918 in IPv4).".to_string(),
+                    fix_linux: None, fix_linux_en: None, fix_windows: None, fix_windows_en: None, fix_macos: None, fix_macos_en: None,
+                    verify_linux: Some("ip -6 addr show".to_string()),
+                    verify_linux_en: Some("ip -6 addr show".to_string()),
+                    verify_windows: Some("netsh interface ipv6 show addresses".to_string()),
+                    verify_windows_en: Some("netsh interface ipv6 show addresses".to_string()),
+                    verify_macos: Some("ifconfig | grep inet6".to_string()),
+                    verify_macos_en: Some("ifconfig | grep inet6".to_string()),
+                });
+            } else if t.contains("Link-local") {
+                findings.push(finding! {
+                    severity: Severity::Info,
+                    category: "IPv6",
+                    title_pt: "Endereco IPv6 Link-Local (fe80::/10)".to_string(),
+                    title_en: "Link-Local IPv6 Address (fe80::/10)".to_string(),
+                    desc_pt: "Endereco valido exclusivamente no enlace local.".to_string(),
+                    desc_en: "Address valid exclusively on the local link.".to_string(),
+                    fix_linux: None, fix_linux_en: None, fix_windows: None, fix_windows_en: None, fix_macos: None, fix_macos_en: None,
+                    verify_linux: Some("ip -6 addr show".to_string()),
+                    verify_linux_en: Some("ip -6 addr show".to_string()),
                     verify_windows: Some("netsh interface ipv6 show addresses".to_string()),
                     verify_windows_en: Some("netsh interface ipv6 show addresses".to_string()),
                     verify_macos: Some("ifconfig | grep inet6".to_string()),
@@ -958,26 +997,28 @@ pub fn generate_findings(p: &PassiveMeasurement) -> (Vec<Finding>, u8) {
 /// Cada valor de redução corresponde a um cenário de rede típico.
 fn mtu_cause_pt(reduction: u32) -> &'static str {
     match reduction {
-        8 => "PPPoE (overhead 8 bytes). Tipico de ADSL/fibra com PPP.",
+        8 => "PPPoE (overhead 8 bytes) ou MSS Clamping no provedor.",
         20 => "Tunel IPv6-in-IPv4 (6in4) ou GRE basico.",
         28 => "PPPoE + overhead adicional.",
-        40 => "GRE com flags ou double-NAT com PPPoE.",
-        60..=80 => "VPN — WireGuard (~80 bytes) ou OpenVPN (~60 bytes).",
-        81..=100 => "VPN com overhead alto (IPSec, OpenVPN com compressao).",
-        _ => "Multiplos encapsulamentos (ex: PPPoE + VPN).",
+        40 => "GRE com flags, double-NAT ou MSS Clamping (MTU 1460).",
+        60..=80 => "VPN — WireGuard (~80 bytes), OpenVPN (~60 bytes) ou MSS Clamping.",
+        81..=100 => "VPN com overhead alto (IPSec, OpenVPN com compressao/criptografia).",
+        _ => {
+            "Multiplos encapsulamentos (ex: PPPoE + VPN) ou regra de MSS Clamping no roteador/BRAS."
+        }
     }
 }
 
 /// Identifica a causa provável da redução de MTU (em inglês).
 fn mtu_cause_en(reduction: u32) -> &'static str {
     match reduction {
-        8 => "PPPoE (8-byte overhead). Typical of ADSL/fiber with PPP authentication.",
+        8 => "PPPoE (8-byte overhead) or ISP MSS Clamping.",
         20 => "IPv6-in-IPv4 tunnel (6in4) or basic GRE.",
         28 => "PPPoE + additional overhead.",
-        40 => "GRE with flags or double-NAT with PPPoE.",
-        60..=80 => "VPN — WireGuard (~80 bytes) or OpenVPN (~60 bytes).",
-        81..=100 => "VPN with high overhead (IPSec, OpenVPN with compression).",
-        _ => "Multiple encapsulation levels (e.g. PPPoE + VPN).",
+        40 => "GRE with flags, double-NAT or MSS Clamping (MTU 1460).",
+        60..=80 => "VPN — WireGuard (~80 bytes), OpenVPN (~60 bytes) or MSS Clamping.",
+        81..=100 => "VPN with high overhead (IPSec, OpenVPN with compression/encryption).",
+        _ => "Multiple encapsulation levels (e.g. PPPoE + VPN) or router/BRAS MSS Clamping rule.",
     }
 }
 
@@ -993,6 +1034,7 @@ fn mss_label_en(pt: &'static str) -> &'static str {
         "Muito Ruim" => "Very Poor",
         "Critico" => "Critical",
         "Jumbo Frames" => "Jumbo Frames",
+        "Indeterminado" => "Indeterminate",
         _ => pt,
     }
 }
@@ -1012,7 +1054,12 @@ mod tests {
         assert_eq!(classify_mss_v4(1428).label, "Bom");
         assert_eq!(classify_mss_v4(1400).label, "Bom");
         assert_eq!(classify_mss_v4(1390).label, "Razoavel");
+        assert_eq!(classify_mss_v4(1350).label, "Ruim");
+        assert_eq!(classify_mss_v4(1350).percent, 75);
         assert_eq!(classify_mss_v4(1200).label, "Muito Ruim");
+        assert_eq!(classify_mss_v4(1200).percent, 65);
+        assert_eq!(classify_mss_v4(0).label, "Indeterminado");
+        assert_eq!(classify_mss_v4(0).percent, 0);
     }
 
     #[test]
@@ -1025,7 +1072,12 @@ mod tests {
         assert_eq!(classify_mss_v6(1420).label, "Muito Bom");
         assert_eq!(classify_mss_v6(1410).label, "Bom");
         assert_eq!(classify_mss_v6(1370).label, "Razoavel");
+        assert_eq!(classify_mss_v6(1300).label, "Ruim");
+        assert_eq!(classify_mss_v6(1300).percent, 75);
         assert_eq!(classify_mss_v6(1200).label, "Muito Ruim");
+        assert_eq!(classify_mss_v6(1200).percent, 65);
+        assert_eq!(classify_mss_v6(0).label, "Indeterminado");
+        assert_eq!(classify_mss_v6(0).percent, 0);
     }
 
     #[test]
@@ -1042,6 +1094,7 @@ mod tests {
             raw_rcv_mss: 1428,
             raw_adv_mss: 1440,
             mtu_path: 1500,
+            mtu_server: 1500,
             mtu_expected: 1500,
             mtu_gap: 0,
             path_mtu_pmtud: None,
@@ -1108,6 +1161,7 @@ mod tests {
             raw_rcv_mss: 1448,
             raw_adv_mss: 1460,
             mtu_path: 1500,
+            mtu_server: 1500,
             mtu_expected: 1500,
             mtu_gap: 0,
             path_mtu_pmtud: None,
@@ -1141,6 +1195,65 @@ mod tests {
         assert!(
             verify_linux.contains("ss -tin dst 198.51.100.1"),
             "IPv4 não deve usar brackets no ss"
+        );
+    }
+
+    #[test]
+    fn test_generate_findings_ipv6_nat64_and_ula() {
+        let mut p = PassiveMeasurement {
+            client_ip: "64:ff9b::cb00:7132".to_string(),
+            client_port: 54321,
+            is_ipv6: true,
+            ip_version: 6,
+            protocol: "HTTP/1.1".to_string(),
+            tcp_mss: 1428,
+            tcp_mss_grade: classify_mss_v6(1428),
+            raw_snd_mss: 1428,
+            raw_rcv_mss: 1428,
+            raw_adv_mss: 1440,
+            mtu_path: 1500,
+            mtu_server: 1500,
+            mtu_expected: 1500,
+            mtu_gap: 0,
+            path_mtu_pmtud: None,
+            opt_timestamps: true,
+            opt_sack: true,
+            opt_wscale: true,
+            opt_ecn: true,
+            client_wscale: 7,
+            server_wscale: 7,
+            client_rwin_max: 8388480,
+            rtt_us: 10000,
+            rtt_ms: 10.0,
+            rttvar_us: 500,
+            rttvar_ms: 0.5,
+            bdp_mbps: 6710.0,
+            total_retrans: 0,
+            ipv6_type: Some("NAT64 (64:ff9b::/96)".to_string()),
+            server_host: "64:ff9b::1".to_string(),
+            tls_version: "TLS1.3".to_string(),
+            tls_cipher: "TLS_AES_256_GCM_SHA384".to_string(),
+        };
+
+        let (findings, _) = generate_findings(&p);
+        let ipv6_finding = findings
+            .iter()
+            .find(|f| f.category == "IPv6")
+            .expect("finding IPv6");
+        assert!(
+            ipv6_finding.title.contains("NAT64"),
+            "NAT64 não deve ser chamado de Global Unicast"
+        );
+
+        p.ipv6_type = Some("Unique Local / Privado (fc00::/7)".to_string());
+        let (findings_ula, _) = generate_findings(&p);
+        let ula_finding = findings_ula
+            .iter()
+            .find(|f| f.category == "IPv6")
+            .expect("finding IPv6");
+        assert!(
+            ula_finding.title.contains("Local Unico"),
+            "ULA não deve ser chamado de Global Unicast"
         );
     }
 }

@@ -86,7 +86,7 @@ Edit the file and rebuild the project:
 | `HTTP_PORT_V4`            | `80`             | HTTP port (IPv4 redirect to HTTPS)             |
 | `HTTP_PORT_V6`            | `80`             | HTTP port (IPv6 redirect to HTTPS)             |
 | `CERT_HOSTNAME`           | `analyzer.local` | Hostname for self-signed certificate           |
-| `RATE_LIMIT_REQ`          | `60`             | Max requests per IP per window                 |
+| `RATE_LIMIT_REQ`          | `180`            | Max requests per IP per window                 |
 | `RATE_LIMIT_SECS`         | `60`             | Rate limit window duration (seconds)           |
 | `MAX_REQUEST_BYTES`       | `16384`          | Max HTTP request buffer size (bytes)           |
 | `READ_TIMEOUT_SECS`       | `15`             | Read timeout (seconds)                         |
@@ -94,36 +94,84 @@ Edit the file and rebuild the project:
 
 ## API
 
-### GET /
-Returns the complete interactive HTML diagnostic report page.
+### GET / and HEAD /
+Returns the complete interactive HTML diagnostic report page (`HEAD` returns headers only).
 
-### GET /api/analyze
-Returns a JSON object containing all measured parameters.
+### GET /api/analyze and HEAD /api/analyze
+Returns a JSON object containing the complete `FullAnalysis` diagnostic payload (passive metrics, diagnostic findings, and calculated score).
 
 Response example:
 ```json
 {
-  "client_ip": "203.0.113.42",
-  "client_port": 54321,
-  "ip_version": 4,
-  "is_ipv6": false,
-  "protocol": "HTTP/1.1",
-  "mtu_estimated": 1500,
-  "mss": 1460,
-  "rwin_scaled": 1310720,
-  "rwin_scale_bits": 7,
-  "rwin_scale_factor": 128,
-  "timestamps_enabled": true,
-  "sack_enabled": true,
-  "ecn_enabled": false,
-  "rtt_ms": 12.3,
-  "connection_quality": "Excelente",
-  "bdp_at_100ms_mbps": 104.85
+  "passive": {
+    "client_ip": "203.0.113.42",
+    "client_port": 54321,
+    "is_ipv6": false,
+    "ip_version": 4,
+    "protocol": "HTTP/1.1",
+    "tcp_mss": 1448,
+    "tcp_mss_grade": {
+      "mss": 1448,
+      "label": "Excelente",
+      "emoji": "🟢",
+      "percent": 97,
+      "mtu_implied": 1500,
+      "description": "MTU 1500, timestamps ON — mais comum."
+    },
+    "raw_snd_mss": 1448,
+    "raw_rcv_mss": 1448,
+    "raw_adv_mss": 1460,
+    "mtu_path": 1500,
+    "mtu_server": 1500,
+    "mtu_expected": 1500,
+    "mtu_gap": 0,
+    "path_mtu_pmtud": null,
+    "opt_timestamps": true,
+    "opt_sack": true,
+    "opt_wscale": true,
+    "opt_ecn": false,
+    "client_wscale": 7,
+    "server_wscale": 7,
+    "client_rwin_max": 8388480,
+    "rtt_us": 12300,
+    "rtt_ms": 12.3,
+    "rttvar_us": 1000,
+    "rttvar_ms": 1.0,
+    "bdp_mbps": 5455.92,
+    "total_retrans": 0,
+    "ipv6_type": null,
+    "server_host": "203.0.113.1",
+    "tls_version": "TLS1.3",
+    "tls_cipher": "TLS_AES_256_GCM_SHA384"
+  },
+  "findings": [
+    {
+      "severity": "Ok",
+      "category": "TCP MSS",
+      "title": "TCP MSS Otimizado",
+      "title_en": "Optimized TCP MSS",
+      "description": "MTU 1500, timestamps ON — mais comum.",
+      "description_en": "MTU 1500, timestamps ON — most common.",
+      "fix_linux": null,
+      "fix_linux_en": null,
+      "fix_windows": null,
+      "fix_windows_en": null,
+      "fix_macos": null,
+      "fix_macos_en": null,
+      "verify_linux": "ss -tin dst 203.0.113.1",
+      "verify_linux_en": "ss -tin dst 203.0.113.1",
+      "verify_windows": "Get-NetTCPConnection -RemoteAddress 203.0.113.1",
+      "verify_windows_en": "Get-NetTCPConnection -RemoteAddress 203.0.113.1",
+      "verify_macos": "netstat -s -p tcp",
+      "verify_macos_en": "netstat -s -p tcp"
+    }
+  ],
+  "score": 100
 }
 ```
 
-### GET /health
-Returns `ok` — suitable for uptime checks and monitoring.
+### GET /health and HEAD /health
+Returns `ok` with HTTP Keep-Alive support — suitable for uptime checks and latency Web Ping tests.
 
 ## Systemd Service Unit
 

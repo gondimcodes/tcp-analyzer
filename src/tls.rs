@@ -64,12 +64,18 @@ fn generate() -> Result<CertKey> {
         generate_simple_self_signed(sans).context("gerar certificado")?;
 
     if let Some(p) = Path::new(CERT_FILE).parent() {
-        fs::create_dir_all(p).ok();
+        if let Err(e) = fs::create_dir_all(p) {
+            tracing::warn!("Falha ao criar diretório para certificados: {}", e);
+        }
     }
 
-    // ⚠️ Aqui continua sendo SELF-SIGNED (sem intermediários reais)
-    fs::write(CERT_FILE, cert.pem()).ok();
-    fs::write(KEY_FILE, key_pair.serialize_pem()).ok();
+    // ⚠️ Certificado auto-assinado (gerado para testes/fallback)
+    if let Err(e) = fs::write(CERT_FILE, cert.pem()) {
+        tracing::warn!("Falha ao salvar cert.pem em disco: {}", e);
+    }
+    if let Err(e) = fs::write(KEY_FILE, key_pair.serialize_pem()) {
+        tracing::warn!("Falha ao salvar key.pem em disco: {}", e);
+    }
 
     Ok(CertKey {
         cert_chain: vec![cert.der().to_vec()],

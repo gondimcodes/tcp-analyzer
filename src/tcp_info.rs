@@ -363,13 +363,29 @@ pub fn classify_mss_v4(snd_mss: u32) -> MssGrade {
             mtu_implied: snd_mss + 52,
             description: "MTU 1440, timestamps ON.",
         },
-        0..=1387 => MssGrade {
+        1300..=1387 => MssGrade {
+            mss: snd_mss,
+            label: "Ruim",
+            emoji: "🟡",
+            percent: 75,
+            mtu_implied: snd_mss + 52,
+            description: "MSS reduzido (tunel VPN, PPPoE ou MSS clamping no provedor).",
+        },
+        1..=1299 => MssGrade {
             mss: snd_mss,
             label: "Muito Ruim",
             emoji: "🔴",
-            percent: 79,
+            percent: 65,
             mtu_implied: snd_mss + 52,
-            description: "MSS menor ou igual a 1300 bytes ou conexao muito degradada.",
+            description: "MSS muito baixo (<= 1300 bytes) ou multiplos encapsulamentos.",
+        },
+        0 => MssGrade {
+            mss: 0,
+            label: "Indeterminado",
+            emoji: "⚪",
+            percent: 0,
+            mtu_implied: 0,
+            description: "Metricas TCP nao disponiveis na conexao.",
         },
     }
 }
@@ -449,13 +465,29 @@ pub fn classify_mss_v6(snd_mss: u32) -> MssGrade {
             mtu_implied: snd_mss + 72,
             description: "MTU 1440, timestamps ON.",
         },
-        0..=1367 => MssGrade {
+        1280..=1367 => MssGrade {
+            mss: snd_mss,
+            label: "Ruim",
+            emoji: "🟡",
+            percent: 75,
+            mtu_implied: snd_mss + 72,
+            description: "MSS IPv6 reduzido (tuneis ou MSS clamping no provedor).",
+        },
+        1..=1279 => MssGrade {
             mss: snd_mss,
             label: "Muito Ruim",
             emoji: "🔴",
-            percent: 79,
+            percent: 65,
             mtu_implied: snd_mss + 72,
-            description: "MSS muito baixo ou multiplexacao pesada (VPN/PPPoE).",
+            description: "MSS IPv6 abaixo do MTU minimo de 1280 bytes.",
+        },
+        0 => MssGrade {
+            mss: 0,
+            label: "Indeterminado",
+            emoji: "⚪",
+            percent: 0,
+            mtu_implied: 0,
+            description: "Metricas TCP nao disponiveis na conexao.",
         },
     }
 }
@@ -481,23 +513,24 @@ pub struct PassiveMeasurement {
     pub protocol: String,  // "HTTP/1.1" (sempre, pois HTTP/2 está desativado)
 
     // ── TCP MSS — métrica principal ───────────────────────────
-    /// MSS estabilizado: max(tcpi_snd_mss, tcpi_rcv_mss) para evitar
-    /// flutuação causada pelo PMTUD dinâmico após início do tráfego.
+    /// MSS efetivo da conexão: tcpi_snd_mss real de envio negociado no handshake
     pub tcp_mss: u32,
     /// Classificação de qualidade do MSS (label, emoji, percentual, cenário)
     pub tcp_mss_grade: MssGrade,
 
     // ── Campos raw do kernel (para transparência) ─────────────
-    /// tcpi_snd_mss bruto — pode estar reduzido pelo PMTUD
+    /// tcpi_snd_mss bruto — MSS efetivo de envio
     pub raw_snd_mss: u32,
-    /// tcpi_rcv_mss bruto — MSS do cliente anunciado no handshake
+    /// tcpi_rcv_mss bruto — estimativa de segmento recebido pelo kernel
     pub raw_rcv_mss: u32,
-    /// tcpi_advmss bruto — MSS que o servidor anunciou (base para MTU informativo)
+    /// tcpi_advmss bruto — MSS que o servidor anunciou (base para MTU da interface do servidor)
     pub raw_adv_mss: u32,
 
     // ── MTU informativo ───────────────────────────────────────
-    /// MTU estimado do caminho: advmss + overhead (40 ou 60 bytes)
+    /// MTU estimado do caminho (PMTUD ou inferido a partir do snd_mss real)
     pub mtu_path: u32,
+    /// MTU da interface local do servidor (advmss + overhead)
+    pub mtu_server: u32,
     /// MTU esperado para Ethernet padrão: 1500 bytes
     pub mtu_expected: u32,
     /// Diferença entre MTU estimado e esperado (negativo = redução no caminho)

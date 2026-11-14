@@ -252,8 +252,6 @@ pub fn render_page(analysis: &FullAnalysis) -> String {
     page.push_str("<meta charset=\"UTF-8\">\n");
     page.push_str("<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n");
     page.push_str("<title>ISPFocus TCP/IP Analyzer</title>\n");
-    page.push_str("<link rel=\"preconnect\" href=\"https://fonts.googleapis.com\">\n");
-    page.push_str("<link href=\"https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Inter:wght@400;600&display=swap\" rel=\"stylesheet\">\n");
     page.push_str(CSS);
     page.push_str(&format!("<style>:root {{ --logo-height: {}px; }} .lang-btn svg {{ vertical-align: middle; }}</style>\n", LOGO_HEIGHT));
     page.push_str("</head>\n<body>\n<div class=\"wrap\">\n");
@@ -319,7 +317,7 @@ pub fn render_page(analysis: &FullAnalysis) -> String {
         r = p.total_retrans
     ));
     page.push_str(&format!(
-        "  <div class=\"mm-row mm-sep\"><span class=\"mm-key\" data-i18n=\"mtu_label\">MTU do servidor</span>\
+        "  <div class=\"mm-row mm-sep\"><span class=\"mm-key\" data-i18n=\"mtu_label\">MTU do caminho</span>\
          <span class=\"mm-val\">{mtu} bytes</span>\
          <span class=\"mm-note\">{note} &mdash; <span data-i18n=\"mtu_note_suffix\">informativo</span></span></div>\n",
         mtu = p.mtu_path, note = mtu_gap_note
@@ -395,7 +393,29 @@ pub fn render_page(analysis: &FullAnalysis) -> String {
         ecn_cls,
         if p.opt_ecn { "ON" } else { "OFF" }
     ));
-    page.push_str("  <div class=\"flag on\">PMTUD RFC1191: ON</div>\n");
+    let (pmtud_spec, pmtud_val) = if p.is_ipv6 {
+        (
+            "RFC8201",
+            if p.path_mtu_pmtud.is_some() {
+                "ON"
+            } else {
+                "AUTO"
+            },
+        )
+    } else {
+        (
+            "RFC1191",
+            if p.path_mtu_pmtud.is_some() {
+                "ON"
+            } else {
+                "AUTO"
+            },
+        )
+    };
+    page.push_str(&format!(
+        "  <div class=\"flag on\">PMTUD {}: {}</div>\n",
+        pmtud_spec, pmtud_val
+    ));
     page.push_str("</div>\n");
 
     // Detalhes completos
@@ -433,23 +453,27 @@ pub fn render_page(analysis: &FullAnalysis) -> String {
     dr_i18n(
         &mut page,
         "rcv_mss",
-        "tcpi_rcv_mss (MSS para receber do cliente)",
+        "tcpi_rcv_mss (estimativa de recepcao)",
         &format!("{} bytes", p.raw_rcv_mss),
     );
     dr_i18n(
         &mut page,
         "adv_mss",
         "tcpi_advmss (MSS anunciado pelo servidor)",
-        &format!("{} bytes &rarr; base para MTU do servidor", p.raw_adv_mss),
+        &format!(
+            "{} bytes &rarr; MTU da interface: {} bytes",
+            p.raw_adv_mss, p.mtu_server
+        ),
     );
     dr_i18n(
         &mut page,
         "mtu_path",
         "MTU estimado do caminho",
         &format!(
-            "{} bytes (tcpi_advmss + {} overhead IP+TCP)",
+            "{} bytes (inferido do MSS real + {} overhead IP+TCP{})",
             p.mtu_path,
-            if p.is_ipv6 { "60B" } else { "40B" }
+            if p.is_ipv6 { "60B" } else { "40B" },
+            if p.opt_timestamps { " + 12B TS" } else { "" }
         ),
     );
     dr_i18n(
@@ -949,7 +973,7 @@ const I18N = {
     rtt_label:           'RTT (kernel)',
     rtt_ping_label:      'Web Ping (Real-time)',
     retrans_label:       'Retransmissoes',
-    mtu_label:           'MTU do servidor',
+    mtu_label:           'MTU do caminho',
     bdp_label:           'Limite BDP (RWIN/RTT)',
     // Hero metric notes
     rwin_note:           'limite de recepcao do cliente',
@@ -1023,7 +1047,7 @@ const I18N = {
     rtt_label:           'RTT (kernel)',
     rtt_ping_label:      'Web Ping (Real-time)',
     retrans_label:       'Retransmissions',
-    mtu_label:           'Server MTU',
+    mtu_label:           'Path MTU',
     bdp_label:           'BDP Limit (RWIN/RTT)',
     // Hero metric notes
     rwin_note:           'client receive limit',

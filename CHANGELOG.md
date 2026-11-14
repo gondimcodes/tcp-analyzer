@@ -7,6 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [2.3.2] - 2026-11-13
+
+### Fixed & Remediated (Architecture & Diagnostics Audit)
+- **Path MTU Estimation & MSS Accuracy**:
+  - Decoupled "Estimated Path MTU" from server interface `tcpi_advmss`, eliminating false 1500-byte reports on degraded/PPPoE/VPN links.
+  - Reconstituted path MTU directly from measured `tcpi_snd_mss` and PMTUD (`IP_MTU`/`IPV6_MTU`), providing true path gap calculations.
+  - Eliminated `max(snd_mss, rcv_mss)` heuristic which previously masked client MSS reductions.
+  - Eliminated false 97% "Excellent" score when `TCP_INFO` readings fail (`snd_mss == 0`), classifying it honestly as "Indeterminado".
+- **Real HTTP/1.1 Keep-Alive for Web Ping**:
+  - Implemented persistent connection reuse for `/health` requests with `Connection: keep-alive` and `Keep-Alive: timeout=5, max=100`, eliminating 11 consecutive TLS renegotiations during Web Ping and delivering genuine network latency/jitter measurements.
+  - Maintained `Connection: close` on root HTML pages to ensure fresh TCP parameter capture on reloads.
+- **Rate Limiting Hardening**:
+  - Increased `RATE_LIMIT_REQ` from 60 to 180 req/60s, preventing self-denial of service on rapid page reloads and shared CGNAT networks.
+- **Privacy & CSP Compliance**:
+  - Removed external Google Fonts links (`fonts.googleapis.com`), adopting high-performance native system font stacks (`-apple-system`, `system-ui`, `Segoe UI`, `ui-monospace`).
+  - Resolved Content Security Policy (CSP) blocking warnings in browser dev consoles and stopped visitor IP leakage.
+- **IPv6 Classification & Dynamic PMTUD**:
+  - Segregated ULA (`fc00::/7`), NAT64 (`64:ff9b::/96`), and Link-local (`fe80::/10`) addresses into dedicated diagnostic findings rather than generic "Global Unicast".
+  - Rendered dynamic PMTUD chip reflecting RFC 8201 on IPv6 connections.
+- **HTTP Robustness & Method Support**:
+  - Fully enabled `HEAD` method support across `/`, `/index.html`, `/api/analyze`, and `/health` returning valid headers without body.
+  - Added strict validation in `parse_request_line`, rejecting malformed or invalid UTF-8 requests with HTTP 400 Bad Request.
+  - Added structured warning logging for TLS certificate disk write errors.
+- **Test Suite Expansion**:
+  - Expanded automated regression tests to 9/9 passing tests covering MSS classification edges ("Ruim", "Indeterminado"), IPv6 NAT64/ULA classification, and HTTP parser robustness.
+
+---
+
 ## [2.3.1] - 2026-11-02
 
 ### Security & Dependency Hardening

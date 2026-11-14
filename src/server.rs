@@ -357,87 +357,124 @@ async fn handle_conn(
         _ => return,
     };
 
-    // 1. Ler o request HTTP usando buffer no stack acumulando até ter a requisição completa (\r\n)
-    // Usamos um timeout específico mais restrito (5s) para o cabeçalho/primeira linha para mitigar ataques Slowloris
-    let mut buf = [0u8; MAX_REQUEST_BYTES];
-    let mut bytes_read = 0;
-    let start_time = std::time::Instant::now();
-    let header_timeout = Duration::from_secs(5);
+    let mut is_first = true;
+    let mut passive_opt: Option<crate::tcp_info::PassiveMeasurement> = None;
 
     loop {
-        let elapsed = start_time.elapsed();
-        if elapsed >= header_timeout {
-            return;
-        }
-        let time_left = header_timeout - elapsed;
-
-        let n = match timeout(time_left, tls.read(&mut buf[bytes_read..])).await {
-            Ok(Ok(n)) if n > 0 => n,
-            _ => return,
+        // 1. Ler o request HTTP usando buffer no stack acumulando até ter a requisição completa (\r\n)
+        // Usamos um timeout de 5s para o primeiro cabeçalho (anti-Slowloris) e 3s para requisições subsequentes Keep-Alive
+        let mut buf = [0u8; MAX_REQUEST_BYTES];
+        let mut bytes_read = 0;
+        let start_time = std::time::Instant::now();
+        let header_timeout = if is_first {
+            Duration::from_secs(5)
+        } else {
+            Duration::from_secs(3)
         };
 
-        bytes_read += n;
+        loop {
+            let elapsed = start_time.elapsed();
+            if elapsed >= header_timeout {
+                return;
+            }
+            let time_left = header_timeout - elapsed;
 
-        // Verifica se completou pelo menos o cabeçalho/primeira linha ou buffer atingiu o limite
-        let read_slice = &buf[..bytes_read];
-        if read_slice.windows(2).any(|w| w == b"\r\n") || bytes_read >= MAX_REQUEST_BYTES {
-            break;
+            let n = match timeout(time_left, tls.read(&mut buf[bytes_read..])).await {
+                Ok(Ok(n)) if n > 0 => n,
+                _ => return, // EOF, timeout ou erro: encerra conexão
+            };
+
+            bytes_read += n;
+
+            // Verifica se completou pelo menos o cabeçalho/primeira linha ou buffer atingiu o limite
+            let read_slice = &buf[..bytes_read];
+            if read_slice.windows(2).any(|w| w == b"\r\n") || bytes_read >= MAX_REQUEST_BYTES {
+                break;
+            }
         }
-    }
 
-    // 2. Coletar as métricas TCP após o tráfego do request ter sido recebido
-    let fd = tls.get_ref().0.as_raw_fd();
-    let conn = &tls.get_ref().1;
-    let tls_version = conn
-        .protocol_version()
-        .map(|v| format!("{:?}", v))
-        .unwrap_or_else(|| "N/D".to_string());
-    let tls_cipher = conn
-        .negotiated_cipher_suite()
-        .map(|c| format!("{:?}", c.suite()))
-        .unwrap_or_else(|| "N/D".to_string());
-    let proto = "HTTP/1.1";
-    let server_host = match tls.get_ref().0.local_addr() {
-        Ok(local) => {
-            let local_ip = normalize_ip(local.ip());
-            local_ip.to_string()
+        // 2. Coletar as métricas TCP passivas na primeira requisição
+        if passive_opt.is_none() {
+            let fd = tls.get_ref().0.as_raw_fd();
+            let conn = &tls.get_ref().1;
+            let tls_version = conn
+                .protocol_version()
+                .map(|v| format!("{:?}", v))
+                .unwrap_or_else(|| "N/D".to_string());
+            let tls_cipher = conn
+                .negotiated_cipher_suite()
+                .map(|c| format!("{:?}", c.suite()))
+                .unwrap_or_else(|| "N/D".to_string());
+            let proto = "HTTP/1.1";
+            let server_host = match tls.get_ref().0.local_addr() {
+                Ok(local) => {
+                    let local_ip = normalize_ip(local.ip());
+                    local_ip.to_string()
+                }
+                Err(_) => "SERVER-IP".to_string(),
+            };
+            passive_opt = Some(analyzer::measure_passive(
+                fd,
+                peer,
+                proto,
+                server_host,
+                tls_version,
+                tls_cipher,
+            ));
         }
-        Err(_) => "SERVER-IP".to_string(),
-    };
-    let passive = analyzer::measure_passive(fd, peer, proto, server_host, tls_version, tls_cipher);
 
-    // 3. Processar a requisição já lida e enviar resposta
-    let req = &buf[..bytes_read];
-    let (method, path) = parse_request_line(req);
+        // 3. Processar a requisição já lida e enviar resposta
+        let req = &buf[..bytes_read];
+        let (method, path) = parse_request_line(req);
 
-    if !matches!(method, "GET" | "HEAD") {
+        if method.is_empty() || path.is_empty() {
+            let write_timeout = Duration::from_secs(5);
+            let _ = timeout(
+                write_timeout,
+                tls.write_all(
+                    b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                ),
+            )
+            .await;
+            return;
+        }
+
+        if !matches!(method, "GET" | "HEAD") {
+            let write_timeout = Duration::from_secs(10);
+            let _ = timeout(
+                write_timeout,
+                tls.write_all(b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
+            )
+            .await;
+            return;
+        }
+
+        if path.len() > 256 || path.contains("..") {
+            let write_timeout = Duration::from_secs(10);
+            let _ = timeout(
+                write_timeout,
+                tls.write_all(
+                    b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                ),
+            )
+            .await;
+            return;
+        }
+
+        let is_health = path == "/health";
+        let (response, keep_alive) = route(method, path, passive_opt.as_ref().unwrap(), is_health);
+
         let write_timeout = Duration::from_secs(10);
-        let _ = timeout(
-            write_timeout,
-            tls.write_all(b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-        ).await;
-        return;
+        let _ = timeout(write_timeout, tls.write_all(response.as_bytes())).await;
+
+        if !keep_alive {
+            // 🔥 força fechamento real da conexão com timeout para evitar slowloris
+            let _ = timeout(write_timeout, tls.shutdown()).await;
+            return;
+        }
+
+        is_first = false;
     }
-
-    if path.len() > 256 || path.contains("..") {
-        let write_timeout = Duration::from_secs(10);
-        let _ = timeout(
-            write_timeout,
-            tls.write_all(
-                b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-            ),
-        )
-        .await;
-        return;
-    }
-
-    let response = route(method, path, passive);
-
-    let write_timeout = Duration::from_secs(10);
-    let _ = timeout(write_timeout, tls.write_all(response.as_bytes())).await;
-
-    // 🔥 força fechamento real da conexão com timeout para evitar slowloris
-    let _ = timeout(write_timeout, tls.shutdown()).await;
 }
 
 // ============================================================
@@ -447,45 +484,70 @@ async fn handle_conn(
 /// Roteador de requisições HTTP.
 ///
 /// Recebe o método, caminho e a medição passiva (já coletada) e retorna
-/// a resposta HTTP completa como String.
-///
-/// A medição passiva é coletada ANTES do roteamento para que as métricas
-/// reflitam o estado real da conexão antes de qualquer resposta ser enviada.
-fn route(method: &str, path: &str, passive: crate::tcp_info::PassiveMeasurement) -> String {
+/// uma tupla (resposta HTTP completa como String, keep_alive boolean).
+fn route(
+    method: &str,
+    path: &str,
+    passive: &crate::tcp_info::PassiveMeasurement,
+    allow_keep_alive: bool,
+) -> (String, bool) {
+    let is_head = method == "HEAD";
     match (method, path) {
-        ("GET", "/") | ("GET", "/index.html") => {
-            let (findings, score) = analyzer::generate_findings(&passive);
+        ("GET", "/") | ("HEAD", "/") | ("GET", "/index.html") | ("HEAD", "/index.html") => {
+            let (findings, score) = analyzer::generate_findings(passive);
             let analysis = FullAnalysis {
-                passive,
+                passive: passive.clone(),
                 findings,
                 score,
             };
 
-            h1_resp(
-                200,
-                "text/html; charset=utf-8",
-                html::render_page(&analysis),
+            (
+                h1_resp(
+                    200,
+                    "text/html; charset=utf-8",
+                    html::render_page(&analysis),
+                    false, // sempre fecha após entregar a página para garantir medição nova no reload
+                    is_head,
+                ),
+                false,
             )
         }
 
-        ("GET", "/api/analyze") => {
-            let (findings, score) = analyzer::generate_findings(&passive);
+        ("GET", "/api/analyze") | ("HEAD", "/api/analyze") => {
+            let (findings, score) = analyzer::generate_findings(passive);
             let analysis = FullAnalysis {
-                passive,
+                passive: passive.clone(),
                 findings,
                 score,
             };
 
-            h1_resp(
-                200,
-                "application/json",
-                serde_json::to_string_pretty(&analysis).unwrap_or_default(),
+            (
+                h1_resp(
+                    200,
+                    "application/json",
+                    serde_json::to_string_pretty(&analysis).unwrap_or_default(),
+                    false,
+                    is_head,
+                ),
+                false,
             )
         }
 
-        ("GET", "/health") | ("HEAD", "/health") => h1_resp(200, "text/plain", "ok".into()),
+        ("GET", "/health") | ("HEAD", "/health") => (
+            h1_resp(
+                200,
+                "text/plain",
+                "ok".into(),
+                allow_keep_alive, // reutiliza conexão nos 10 pings consecutivos de Web Ping
+                is_head,
+            ),
+            allow_keep_alive,
+        ),
 
-        _ => h1_resp(404, "text/plain", "404 Not Found".into()),
+        _ => (
+            h1_resp(404, "text/plain", "404 Not Found".into(), false, is_head),
+            false,
+        ),
     }
 }
 
@@ -503,8 +565,15 @@ fn route(method: &str, path: &str, passive: crate::tcp_info::PassiveMeasurement)
 ///   - CSP (Content Security Policy)
 ///   - Referrer-Policy e Permissions-Policy
 ///   - Cache-Control: no-store (cada visita gera métricas novas)
-///   - Connection: close (força nova conexão TCP no próximo request)
-fn h1_resp(status: u16, ct: &str, body: String) -> String {
+///   - Connection: keep-alive (para /health) ou close (para páginas)
+fn h1_resp(status: u16, ct: &str, body: String, keep_alive: bool, is_head: bool) -> String {
+    let body_len = body.len();
+    let conn_header = if keep_alive {
+        "Connection: keep-alive\r\nKeep-Alive: timeout=5, max=100"
+    } else {
+        "Connection: close"
+    };
+    let body_part = if is_head { "" } else { &body };
     format!(
         "HTTP/1.1 {} {}\r\n\
          Content-Type: {}\r\n\
@@ -516,19 +585,20 @@ fn h1_resp(status: u16, ct: &str, body: String) -> String {
          Referrer-Policy: {}\r\n\
          Permissions-Policy: {}\r\n\
          Cache-Control: no-store\r\n\
-         Connection: close\r\n\
+         {}\r\n\
          \r\n\
          {}",
         status,
         status_text(status),
         ct,
-        body.len(),
+        body_len,
         HSTS,
         XFO,
         CSP,
         REF_POL,
         PERM_POL,
-        body
+        conn_header,
+        body_part
     )
 }
 
@@ -566,15 +636,67 @@ pub fn normalize_ip(ip: IpAddr) -> IpAddr {
 
 /// Faz parse da primeira linha do request HTTP (ex: "GET / HTTP/1.1").
 /// Retorna uma tupla (método, caminho) — query strings são removidas.
+/// Retorna ("", "") se o payload não for UTF-8 válido ou se a linha estiver vazia.
 fn parse_request_line(buf: &[u8]) -> (&str, &str) {
-    let text = std::str::from_utf8(buf).unwrap_or("");
-    let first = text.lines().next().unwrap_or("");
+    let text = match std::str::from_utf8(buf) {
+        Ok(t) => t,
+        Err(_) => return ("", ""),
+    };
+    let first = match text.lines().next() {
+        Some(l) if !l.trim().is_empty() => l.trim(),
+        _ => return ("", ""),
+    };
 
-    let mut parts = first.splitn(3, ' ');
-    let method = parts.next().unwrap_or("GET");
-    let path = parts.next().unwrap_or("/");
+    let mut parts = first.split_whitespace();
+    let method = parts.next().unwrap_or("");
+    let path = parts.next().unwrap_or("");
 
-    let path = path.split('?').next().unwrap_or("/");
+    let path = path.split('?').next().unwrap_or("");
 
     (method, path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_request_line_valid() {
+        assert_eq!(parse_request_line(b"GET / HTTP/1.1\r\n"), ("GET", "/"));
+        assert_eq!(
+            parse_request_line(b"GET /health HTTP/1.1\r\nHost: localhost\r\n"),
+            ("GET", "/health")
+        );
+        assert_eq!(
+            parse_request_line(b"HEAD /api/analyze?test=1 HTTP/1.1\r\n"),
+            ("HEAD", "/api/analyze")
+        );
+    }
+
+    #[test]
+    fn test_parse_request_line_invalid_and_malformed() {
+        assert_eq!(parse_request_line(b""), ("", ""));
+        assert_eq!(parse_request_line(b"\r\n\r\n"), ("", ""));
+        assert_eq!(parse_request_line(&[0xFF, 0xFE, 0xFD]), ("", ""));
+    }
+
+    #[test]
+    fn test_h1_resp_head_method_empty_body() {
+        let resp = h1_resp(200, "text/plain", "hello world".into(), false, true);
+        assert!(
+            resp.contains("Content-Length: 11"),
+            "Deve ter Content-Length correto"
+        );
+        assert!(resp.ends_with("\r\n\r\n"), "Body em HEAD deve ser vazio");
+    }
+
+    #[test]
+    fn test_h1_resp_keep_alive_headers() {
+        let resp_ka = h1_resp(200, "text/plain", "ok".into(), true, false);
+        assert!(resp_ka.contains("Connection: keep-alive"));
+        assert!(resp_ka.contains("Keep-Alive: timeout=5"));
+
+        let resp_close = h1_resp(200, "text/plain", "ok".into(), false, false);
+        assert!(resp_close.contains("Connection: close"));
+    }
 }

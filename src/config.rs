@@ -47,7 +47,8 @@ pub const HOSTING_PROVIDER_LOGO_HEIGHT: u32 = 25;
 // Limita o número de requisições por IP dentro de uma janela temporal.
 // Se um IP exceder RATE_LIMIT_REQ requisições em RATE_LIMIT_SECS segundos,
 // as conexões subsequentes são silenciosamente descartadas.
-pub const RATE_LIMIT_REQ: u32 = 60; // máximo de requisições por janela
+// Configurado em 180 req/60s para comportar testes de Web Ping e múltiplos clientes sob CGNAT.
+pub const RATE_LIMIT_REQ: u32 = 180; // máximo de requisições por janela
 pub const RATE_LIMIT_SECS: u64 = 60; // duração da janela em segundos
 
 // ── Limites de conexão ────────────────────────────────────────
