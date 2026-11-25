@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [2.3.3] - 2026-11-25
+
+### Fixed
+- **Path MTU vs. MSS Clamping (`src/analyzer.rs`, `src/html.rs`)**:
+  - Added `compute_mtu_path` using `pmtu.min(inferred_mtu)` so route-level `IP_MTU`/`IPV6_MTU` (`1500`) no longer masks real MSS Clamping reductions (e.g. PPPoE `1492` or VPN tunnels) in `mtu_path` and `mtu_gap`.
+  - Updated the HTML `mtu_path` detail label to accurately distinguish PMTUD-discovered values from `snd_mss`-inferred values.
+- **`mtu_implied` Calculation & Range Ordering (`src/tcp_info.rs`, `src/analyzer.rs`)**:
+  - Fixed `classify_mss_v4` (`1460+`, `1452..=1459`) and `classify_mss_v6` (`1440+`, `1432..=1439`) to use `+40` / `+60` instead of `+52` / `+72` for `timestamps OFF` scenarios, eliminating false `1512` `mtu_implied` values in `/api/analyze`.
+  - Ordered MSS classification match arms monotonically descending and synced `tcp_mss_grade.mtu_implied` with `inferred_mtu`.
+- **Documentation Alignment (`src/analyzer.rs`, `src/tcp_info.rs`)**:
+  - Updated `measure_passive` docstring (`tcpi_snd_mss`) and `tcpi_snd_wscale_rcv_wscale` nibble layout comment to match `/usr/include/linux/tcp.h`.
+- **Regression Tests**:
+  - Expanded unit test suite to 12/12 passing tests covering MSS Clamping with `IP_MTU = 1500`, lower PMTUD precedence, and `mtu_implied` without timestamps.
+
 ## [2.3.2] - 2026-11-13
 
 ### Fixed & Remediated (Architecture & Diagnostics Audit)

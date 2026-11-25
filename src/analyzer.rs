@@ -50,6 +50,26 @@ use crate::tcp_info::*;
 use std::net::{IpAddr, SocketAddr};
 use std::os::unix::io::RawFd;
 
+/// Calcula o MTU estimado do caminho `(mtu_path, inferred_mtu)` evitando que o
+/// `IP_MTU`/`IPV6_MTU` da rota local (ex: 1500) mascare reduções causadas por
+/// *MSS Clamping* onde não há ICMP Fragmentation Needed.
+pub fn compute_mtu_path(
+    path_mtu_pmtud: Option<u32>,
+    tcp_mss: u32,
+    overhead: u32,
+    opt_timestamps: bool,
+) -> (u32, u32) {
+    let inferred_mtu = if tcp_mss > 0 {
+        tcp_mss + overhead + if opt_timestamps { 12 } else { 0 }
+    } else {
+        1500
+    };
+    let mtu_path = path_mtu_pmtud
+        .map(|pmtu| pmtu.min(inferred_mtu))
+        .unwrap_or(inferred_mtu);
+    (mtu_path, inferred_mtu)
+}
+
 /// Coleta métricas TCP passivas do kernel Linux para uma conexão ativa.
 ///
 /// Parâmetros:
@@ -60,12 +80,11 @@ use std::os::unix::io::RawFd;
 ///
 /// Retorno: PassiveMeasurement com todos os dados preenchidos.
 ///
-/// NOTA SOBRE ESTABILIZAÇÃO DO MSS:
-///   O campo tcp_mss usa max(snd_mss, rcv_mss) para evitar flutuação
-///   causada pelo PMTUD (Path MTU Discovery) dinâmico. O snd_mss pode
-///   ser reduzido durante a vida da conexão se o kernel descobrir um
-///   MTU menor no caminho. O rcv_mss reflete o anúncio original do
-///   cliente no handshake e é mais estável.
+/// NOTA SOBRE A MÉTRICA MESTRA DE MSS:
+///   O campo `tcp_mss` usa diretamente `tcpi_snd_mss`, que reflete o MSS efetivo
+///   real de envio negociado no handshake (já considerando MSS Clamping, opções
+///   TCP ativas e eventuais reduções por PMTUD). O `tcpi_rcv_mss` é mantido apenas
+///   como campo informativo bruto.
 pub fn measure_passive(
     fd: RawFd,
     peer: SocketAddr,
@@ -128,22 +147,21 @@ pub fn measure_passive(
     // Ele reflete a negociação de handshake e restrições reais de MTU/PMTUD do caminho.
     let tcp_mss = raw_snd_mss;
 
-    let tcp_mss_grade = if is_ipv6 {
+    let mut tcp_mss_grade = if is_ipv6 {
         classify_mss_v6(tcp_mss)
     } else {
         classify_mss_v4(tcp_mss)
     };
 
     // ── ESTIMATIVA DE MTU DO CAMINHO ──────────────────────────────────────────
-    // Se o kernel descobriu o Path MTU via PMTUD, usamos esse valor direto.
-    // Caso contrário, reconstituímos o MTU do caminho a partir do MSS real negociado (tcp_mss):
-    // MTU = snd_mss + overhead (40 para v4, 60 para v6) + (12 se timestamps ativos).
-    let inferred_mtu = if tcp_mss > 0 {
-        tcp_mss + overhead + if opt_timestamps { 12 } else { 0 }
-    } else {
-        1500
-    };
-    let mtu_path = path_mtu_pmtud.unwrap_or(inferred_mtu);
+    // Calcula o MTU inferido a partir do snd_mss real e aplica o mínimo com o
+    // IP_MTU/IPV6_MTU para que o dst_mtu da rota (ex: 1500) não mascare reduções
+    // causadas por MSS Clamping (onde não ocorre ICMP Fragmentation Needed).
+    let (mtu_path, inferred_mtu) =
+        compute_mtu_path(path_mtu_pmtud, tcp_mss, overhead, opt_timestamps);
+    if tcp_mss > 0 {
+        tcp_mss_grade.mtu_implied = inferred_mtu;
+    }
 
     // MTU da interface do servidor: advmss + overhead (reflete a interface local do host)
     let mtu_server = if raw_adv_mss > 0 {
@@ -1255,5 +1273,38 @@ mod tests {
             ula_finding.title.contains("Local Unico"),
             "ULA não deve ser chamado de Global Unicast"
         );
+    }
+
+    #[test]
+    fn test_compute_mtu_path_clamping_not_masked_by_ip_mtu() {
+        // PPPoE com MSS Clamping (snd_mss=1440, IPv4+TS -> inferred=1492) e IP_MTU da rota=1500
+        let (mtu_path, inferred) = compute_mtu_path(Some(1500), 1440, 40, true);
+        assert_eq!(inferred, 1492);
+        assert_eq!(mtu_path, 1492);
+        assert_eq!(mtu_path as i32 - 1500, -8);
+
+        // IPv6 sem timestamps com MSS Clamping (snd_mss=1420, IPv6 -> inferred=1480) e IPV6_MTU=1500
+        let (mtu_path_v6, inferred_v6) = compute_mtu_path(Some(1500), 1420, 60, false);
+        assert_eq!(inferred_v6, 1480);
+        assert_eq!(mtu_path_v6, 1480);
+    }
+
+    #[test]
+    fn test_compute_mtu_path_pmtud_lower_than_inferred() {
+        // PMTUD real descobriu gargalo menor (1400) que o MSS negociado no handshake (1448 -> 1500)
+        let (mtu_path, inferred) = compute_mtu_path(Some(1400), 1448, 40, true);
+        assert_eq!(inferred, 1500);
+        assert_eq!(mtu_path, 1400);
+    }
+
+    #[test]
+    fn test_classify_mss_mtu_implied_no_timestamps() {
+        assert_eq!(classify_mss_v4(1460).mtu_implied, 1500);
+        assert_eq!(classify_mss_v4(1452).mtu_implied, 1492);
+        assert_eq!(classify_mss_v4(1448).mtu_implied, 1500);
+
+        assert_eq!(classify_mss_v6(1440).mtu_implied, 1500);
+        assert_eq!(classify_mss_v6(1432).mtu_implied, 1492);
+        assert_eq!(classify_mss_v6(1428).mtu_implied, 1500);
     }
 }

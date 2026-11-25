@@ -75,9 +75,9 @@ pub struct LinuxTcpInfo {
     ///   Bit 2 (0x04) = WSCALE (RFC 1323)
     ///   Bit 3 (0x08) = ECN (RFC 3168)
     pub tcpi_options: u8,
-    /// Byte que empacota dois valores de 4 bits (nibbles):
-    ///   High nibble (bits 7-4) = snd_wscale (fator de escala do servidor)
-    ///   Low nibble  (bits 3-0) = rcv_wscale (fator de escala do cliente)
+    /// Byte que empacota dois valores de 4 bits (nibbles, layout little-endian de linux/tcp.h):
+    ///   Low nibble  (bits 3-0) = tcpi_snd_wscale (fator de escala de recepção anunciado pelo cliente)
+    ///   High nibble (bits 7-4) = tcpi_rcv_wscale (fator de escala de recepção do servidor)
     /// Usado para calcular a janela de recepção máxima: 65535 * 2^wscale
     pub tcpi_snd_wscale_rcv_wscale: u8,
     /// 1 se a taxa de entrega está limitada pela aplicação (não pela rede)
@@ -312,8 +312,16 @@ pub fn classify_mss_v4(snd_mss: u32) -> MssGrade {
             label: "Excelente",
             emoji: "🟢",
             percent: 100,
-            mtu_implied: snd_mss + 52,
+            mtu_implied: snd_mss + 40,
             description: "MTU 1500, timestamps OFF.",
+        },
+        1452..=1459 => MssGrade {
+            mss: snd_mss,
+            label: "Muito Bom",
+            emoji: "🟢",
+            percent: 94,
+            mtu_implied: snd_mss + 40,
+            description: "MTU 1492, timestamps OFF.",
         },
         1448..=1451 => MssGrade {
             mss: snd_mss,
@@ -322,14 +330,6 @@ pub fn classify_mss_v4(snd_mss: u32) -> MssGrade {
             percent: 97,
             mtu_implied: snd_mss + 52,
             description: "MTU 1500, timestamps ON — mais comum.",
-        },
-        1452..=1459 => MssGrade {
-            mss: snd_mss,
-            label: "Muito Bom",
-            emoji: "🟢",
-            percent: 94,
-            mtu_implied: snd_mss + 52,
-            description: "MTU 1492, timestamps OFF.",
         },
         1440..=1447 => MssGrade {
             mss: snd_mss,
@@ -406,8 +406,16 @@ pub fn classify_mss_v6(snd_mss: u32) -> MssGrade {
             label: "Excelente",
             emoji: "🟢",
             percent: 100,
-            mtu_implied: snd_mss + 72,
+            mtu_implied: snd_mss + 60,
             description: "MTU 1500, timestamps OFF.",
+        },
+        1432..=1439 => MssGrade {
+            mss: snd_mss,
+            label: "Muito Bom",
+            emoji: "🟢",
+            percent: 94,
+            mtu_implied: snd_mss + 60,
+            description: "MTU 1492, timestamps OFF.",
         },
         1428..=1431 => MssGrade {
             mss: snd_mss,
@@ -416,14 +424,6 @@ pub fn classify_mss_v6(snd_mss: u32) -> MssGrade {
             percent: 97,
             mtu_implied: snd_mss + 72,
             description: "MTU 1500, timestamps ON — mais comum.",
-        },
-        1432..=1439 => MssGrade {
-            mss: snd_mss,
-            label: "Muito Bom",
-            emoji: "🟢",
-            percent: 94,
-            mtu_implied: snd_mss + 72,
-            description: "MTU 1492, timestamps OFF.",
         },
         1420..=1427 => MssGrade {
             mss: snd_mss,

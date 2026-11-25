@@ -470,10 +470,19 @@ pub fn render_page(analysis: &FullAnalysis) -> String {
         "mtu_path",
         "MTU estimado do caminho",
         &format!(
-            "{} bytes (inferido do MSS real + {} overhead IP+TCP{})",
+            "{} bytes ({})",
             p.mtu_path,
-            if p.is_ipv6 { "60B" } else { "40B" },
-            if p.opt_timestamps { " + 12B TS" } else { "" }
+            if p.path_mtu_pmtud
+                .is_some_and(|pmtu| pmtu <= p.mtu_path && pmtu < p.mtu_server)
+            {
+                "descoberto via PMTUD".to_string()
+            } else {
+                format!(
+                    "inferido do MSS real + {} overhead IP+TCP{}",
+                    if p.is_ipv6 { "60B" } else { "40B" },
+                    if p.opt_timestamps { " + 12B TS" } else { "" }
+                )
+            }
         ),
     );
     dr_i18n(
