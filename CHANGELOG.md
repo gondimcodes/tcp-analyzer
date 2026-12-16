@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [2.4.0] - 2026-12-16
+
+### Added & Changed
+- **TLS 1.3 Post-Quantum Cryptography (NIST FIPS 203 — ML-KEM)**:
+  - Migrated `rustls`, `tokio-rustls`, and `rcgen` completely from `ring` to `aws-lc-rs` with `prefer-post-quantum` (zero `ring` dependency across the entire dependency tree).
+  - Added `build_pqc_crypto_provider()` and `install_pqc_crypto_provider()` in `src/tls.rs`, prioritizing hybrid post-quantum key exchange groups (`X25519MLKEM768` primary, `SECP256R1MLKEM768` fallback) ahead of classical curves (`X25519`, `SECP256R1`, `SECP384R1`).
+  - Added startup logging of active `kx_groups` (`Provedor TLS 1.3 Pós-Quântico (aws-lc-rs) ativo — kx_groups: [...]`).
+
+### Security
+- **Zero Vulnerabilities (`cargo audit`)**: Upgraded `serde_json` (`>= 1.0.157`, resolving **RUSTSEC-2026-0649**, **RUSTSEC-2026-0650**, and **RUSTSEC-2026-0659**) and replaced yanked `serde` / `pin-project-lite` crates.
+
+### Tests
+- Added unit tests in `src/tls.rs` (`test_pqc_crypto_provider_prioritizes_mlkem768` and `test_pqc_provider_install_default_is_idempotent`) verifying `X25519MLKEM768` prioritization and `SECP256R1MLKEM768` availability.
+
 ## [2.3.3] - 2026-11-25
 
 ### Fixed

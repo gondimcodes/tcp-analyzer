@@ -8,7 +8,7 @@
 
 [package]
 name = "tcp-analyzer"
-version = "2.3.3"
+version = "2.4.0"
 edition = "2021"
 
 [[bin]]
@@ -22,9 +22,9 @@ tokio        = { version = "1",    features = ["full"] }
 
 # ── TLS (Transport Layer Security) ─────────────────────────────────
 # tokio-rustls: integração assíncrona do rustls com tokio (TLS acceptor/connector)
-tokio-rustls = "0.26"
-# rustls: implementação TLS em Rust puro, usando ring como backend criptográfico
-rustls       = { version = "0.23", features = ["ring"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws-lc-rs", "logging", "tls12"] }
+# rustls: implementação TLS em Rust puro, usando aws-lc-rs com suporte pós-quântico ML-KEM
+rustls       = { version = "0.23", default-features = false, features = ["aws-lc-rs", "prefer-post-quantum", "logging", "std", "tls12"] }
 # rustls-pki-types: tipos compartilhados e parser de certificados/chaves PEM (PemObject desde v1.9)
 rustls-pki-types = { version = "1.9", features = ["std"] }
 
@@ -50,7 +50,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 # ── Utilitários ────────────────────────────────────────────────────
 # rcgen: geração de certificados X.509 auto-assinados quando não há cert no disco
-rcgen        = "0.13"
+rcgen        = { version = "0.13", default-features = false, features = ["aws_lc_rs", "pem"] }
 
 # ── Perfil de release ──────────────────────────────────────────────
 # Otimizado para produção: binário pequeno, LTO, single codegen unit

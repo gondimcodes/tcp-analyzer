@@ -28,7 +28,7 @@
 //                   tabelas de classificação, findings colapsáveis e i18n (PT/EN)
 //
 // FLUXO PRINCIPAL:
-//   1. Inicializa o provider criptográfico (ring) para uso do rustls
+//   1. Inicializa o provider criptográfico (aws-lc-rs com TLS 1.3 PQC / ML-KEM) para uso do rustls
 //   2. Configura o logging estruturado com tracing (nível via RUST_LOG)
 //   3. Carrega ou gera certificados TLS
 //   4. Inicia dois servidores em paralelo via tokio::try_join!:
@@ -59,11 +59,16 @@ async fn main() -> anyhow::Result<()> {
         .compact()
         .init();
 
-    // Instala provider criptográfico antes de qualquer uso do rustls sem panic incondicional
-    if let Err(e) = rustls::crypto::ring::default_provider().install_default() {
-        tracing::error!("Falha ao instalar CryptoProvider: {:?}", e);
+    // Instala provedor criptográfico Pós-Quântico (aws-lc-rs + ML-KEM) antes de qualquer uso do rustls
+    let active_kx_groups = tls::install_pqc_crypto_provider();
+    if active_kx_groups.is_empty() {
+        tracing::error!("Falha ao instalar CryptoProvider PQC");
         anyhow::bail!("falha ao instalar CryptoProvider");
     }
+    tracing::info!(
+        "Provedor TLS 1.3 Pós-Quântico (aws-lc-rs) ativo — kx_groups: {:?}",
+        active_kx_groups
+    );
 
     // Inicializa em memória e cache estático os assets visuais (logos)
     html::init_assets();

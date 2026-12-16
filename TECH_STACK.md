@@ -18,8 +18,8 @@ This document details the complete technology stack, architectural choices, and 
 | Crate | Version | Purpose / Architectural Justification |
 |---|---|---|
 | **`tokio`** | `1` (features: `full`) | Asynchronous runtime providing multi-threaded work-stealing scheduling, asynchronous network I/O, timers, and synchronization primitives. |
-| **`tokio-rustls`** | `0.26` | Asynchronous integration of Rustls TLS with Tokio streams for non-blocking secure connections. |
-| **`rustls`** | `0.23` (features: `ring`) | Memory-safe, modern TLS 1.2 and 1.3 implementation in pure Rust. Uses Ring as the cryptographic provider. |
+| **`tokio-rustls`** | `0.26` (`aws-lc-rs`, `tls12`) | Asynchronous integration of Rustls TLS with Tokio streams for non-blocking secure connections. |
+| **`rustls`** | `0.23` (`aws-lc-rs`, `prefer-post-quantum`) | Memory-safe, modern TLS 1.2 and 1.3 implementation in pure Rust with Post-Quantum Cryptography (ML-KEM-768: `X25519MLKEM768` / `SECP256R1MLKEM768`) via `aws-lc-rs`. |
 | **`rustls-pki-types`** | `1.9` (features: `std`) | Standard PKI type system and PEM certificate/key deserialization (`PemObject`). |
 | **`socket2`** | `0.5` (features: `all`) | Low-level socket configuration and binding (explicit dual-stack separation, `SO_REUSEADDR`, `IPV6_V6ONLY`). |
 | **`libc`** | `0.2` | FFI bindings to Linux kernel C structures (`tcp_info`) and POSIX socket constants (`IPPROTO_TCP`, `TCP_INFO`, `SOL_IP`, `IP_MTU`). |
@@ -27,7 +27,7 @@ This document details the complete technology stack, architectural choices, and 
 | **`anyhow`** | `1` | Ergonomic and contextual error handling across application lifecycle and server initialization. |
 | **`tracing`** | `0.1` | Structured application telemetry, span instrumentation, and diagnostic logging. |
 | **`tracing-subscriber`** | `0.3` (features: `env-filter`) | Terminal formatting and runtime log level filtering via `RUST_LOG`. |
-| **`rcgen`** | `0.13` | Automatic fallback generation of self-signed X.509 TLS certificates in memory when certificates are not supplied on disk. |
+| **`rcgen`** | `0.13` (`aws_lc_rs`, `pem`) | Automatic fallback generation of self-signed X.509 TLS certificates in memory when certificates are not supplied on disk. |
 
 ---
 
